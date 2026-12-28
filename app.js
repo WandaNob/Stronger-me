@@ -193,16 +193,20 @@ function summary(w = 0) {
       ? btn("My Week " + I("chevron-right"), "offset=0;go(2)", "link")
       : "") +
     "</div><div class=stats>" +
-    ["Strength", "Walking", "Active time"]
+    ["Strength", "Optional walk", "Active time"]
       .map((t, i) => {
-        let count = logs.filter((l) => l.type == types[i]).length,
-          goal = [db.strength, db.walk][i];
+        let count = logs.filter((l) => l.type == types[i] && !l.partial).length,
+          goal = [Number(db.planGoal || 3), db.walk][i];
         return (
           "<div>" +
           I(["dumbbell", "footprints", "timer"][i]) +
           t +
           "<br><strong>" +
-          (i == 2 ? duration(seconds) : count + " / " + goal) +
+          (i == 2
+            ? duration(seconds)
+            : i === 0
+              ? Math.min(count, goal) + " of " + goal
+              : duration(minutesWalk(logs))) +
           "</strong>" +
           (i == 2
             ? ""
@@ -224,13 +228,25 @@ function duration(s) {
 function today() {
   let now = new Date();
   page(
-    `<section class=hero><small>${now.toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" })}</small><h1>Good ${now.getHours() < 12 ? "morning" : now.getHours() < 18 ? "afternoon" : "evening"}</h1><div>Small steps. A stronger you.<br>At your own pace.</div></section>${summary().html}<h2>What kind of day are you having?</h2><div class=grid>${scenarios.map(([t, d, i, p], j) => item(t, d, i, "setup(" + p + "," + j + ")", j % 5)).join("")}</div>`,
+    `<section class=hero><small>${now.toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" })}</small><h1>Good ${now.getHours() < 12 ? "morning" : now.getHours() < 18 ? "afternoon" : "evening"}</h1><div>Small steps. A stronger you.<br>At your own pace.</div></section>${recommendation()}${summary().html}${calendar()}${historyPanel()}<h2>What kind of day are you having?</h2><div class=grid>${scenarios.map(([t, d, i, p], j) => item(t, d, i, "setup(" + p + "," + j + ")", j % 5)).join("")}</div>`,
     true,
   );
 }
 function library() {
   page(
-    "<h1>Workouts</h1><p>Choose a starting point. You can change the time.</p><div class=grid>" +
+    "<h1>Workouts</h1><div class=grid>" +
+      letters
+        .map((a, i) =>
+          item(
+            "Workout " + a,
+            names[i],
+            "dumbbell",
+            "strengthSetup(" + i + ")",
+            i,
+          ),
+        )
+        .join("") +
+      "</div><p>Choose a starting point. You can change the time.</p><div class=grid>" +
       plans
         .map(([t, m, k], j) =>
           item(
@@ -253,7 +269,7 @@ function week() {
       (offset ? btn("Next →", "offset++;week()") : "") +
       "</div>" +
       html +
-      "<p>Another strength session is optional. Short breaks count too.</p>" +
+      (offset ? "" : calendar() + historyPanel()) +
       btn("+ Log activity", "editLog()", "primary") +
       "<h3>Activity history</h3><br><div class=grid>" +
       (logs
@@ -286,6 +302,12 @@ function editLog(i = -1) {
       ')">' +
       input("Date", "date", l.date, "date", "required max=" + day()) +
       select("Activity", "type", types, l.type) +
+      select(
+        "Strength workout (optional)",
+        "workout",
+        ["Other", ...letters],
+        l.workout,
+      ) +
       input("Description", "title", l.title, "text") +
       input(
         "Minutes",
@@ -311,6 +333,11 @@ function logActivity(e, i) {
     seconds = min * 60 + Number(sec);
   if (!seconds) return alert("Enter some activity time.");
   db.logs[i < 0 ? db.logs.length : i] = {
+    ...db.logs[i],
+    workout:
+      type === "Strength" && letters.includes(e.target.elements.workout.value)
+        ? e.target.elements.workout.value
+        : "",
     date,
     type,
     title: title.trim() || type,
@@ -405,7 +432,7 @@ ${id == 1 || id == 3 ? '<circle stroke="#35443c" cx="' + e + '" cy="' + f + '" r
 }
 function guide(id) {
   return (
-    art(id) +
+    (id < 10 ? art(id) : "") +
     "<p>" +
     moves[id][1] +
     "</p><b>Form & easier option</b><p>" +
@@ -441,9 +468,9 @@ function setup(p, s = -1) {
       input(
         "Total minutes including breaks",
         "minutes",
-        s == 3 ? 3 : (s < 0 && db.minutes) || min,
+        s == 3 ? 3 : Math.min(30, (s < 0 && db.minutes) || min),
         "number",
-        "min=1 max=180 required",
+        "min=1 max=30 required",
       ) +
       (type == 1
         ? ""
@@ -526,12 +553,17 @@ function begin(e, p) {
           : moves[id][0],
     });
   });
+  launch(steps, title + (f.load ? " · " + f.load : ""), types[type], f.reps);
+}
+function launch(steps, title, type, reps, workout = "") {
   session = {
     steps,
-    title: title + (f.load ? " · " + f.load : ""),
-    type: types[type],
+    title,
+    type,
+    workout,
+    walking: 0,
     date: day(),
-    reps: f.reps,
+    reps,
     active: 0,
     index: 0,
     left: steps[0].time,
@@ -558,7 +590,11 @@ function showStep() {
       btn("Skip", "skip()", "primary") +
       "</div><div class=row><span id=elapsed></span>" +
       btn("Finish", "finish()") +
+      (s.workout && s.steps[s.index + 1]?.round === 2 && id < 0
+        ? btn("Go to cooldown", "cooldown()")
+        : "") +
       "</div>" +
+      trackSet(s) +
       (id < 0
         ? "<p>Next up · " + s.steps[s.index + 1].title + "</p>"
         : (s.reps
@@ -570,7 +606,14 @@ function showStep() {
             : "") + guide(id)),
   );
   paint();
-  if (s.running) speak(title + (id < 0 ? "" : ". " + moves[id][1]));
+  if (s.running)
+    speak(
+      title +
+        (s.steps[s.index].target
+          ? ". " + s.steps[s.index].target + " reps"
+          : "") +
+        (id < 0 ? "" : ". " + moves[id][1]),
+    );
 }
 function paint() {
   let n = Math.ceil(session.left);
@@ -588,7 +631,10 @@ function tick(skipStep = false) {
   s.last = now;
   while (delta > 0 || skipStep) {
     let amount = Math.min(delta, s.left);
-    if (s.steps[s.index].id >= 0) s.active += amount;
+    if (s.steps[s.index].walk) s.walking += amount;
+    else if (s.steps[s.index].id >= 0) s.active += amount;
+    if (s.steps[s.index].target)
+      s.steps[s.index].elapsed = (s.steps[s.index].elapsed || 0) + amount;
     delta -= amount;
     s.left -= amount;
     if (s.left > 0 && !skipStep) break;
@@ -619,6 +665,13 @@ function pause() {
 function skip() {
   tick(true);
 }
+function cooldown() {
+  tick();
+  if (!session) return;
+  session.index = session.steps.length - 1;
+  session.left = session.steps[session.index].time;
+  showStep();
+}
 function finish() {
   tick();
   if (session) complete(session);
@@ -629,14 +682,53 @@ function complete(s) {
   window.speechSynthesis?.cancel();
   $("nav").style.display = "";
   let seconds = Math.round(s.active);
-  if (seconds) {
-    db.logs.push({ title: s.title, type: s.type, date: s.date, seconds });
+  let walking = Math.round(s.walking);
+  if (walking)
+    db.logs.push({
+      title: "Optional walk",
+      type: "Walking",
+      date: s.date,
+      seconds: walking,
+    });
+  let sets = s.steps
+    .filter((t) => t.target && (t.actual || t.load))
+    .map(({ id, actual, load, round }) => ({ id, actual, load, round }));
+  let partial =
+    !!s.workout &&
+    !s.steps.some((t) => t.round === 1 && t.elapsed >= 1) &&
+    !sets.some((t) => +t.actual > 0);
+  if (
+    s.workout &&
+    !partial &&
+    !s.steps
+      .filter((t) => t.round === 1)
+      .every((t) => t.elapsed >= 1 || +t.actual > 0)
+  )
+    partial = !confirm(
+      "Count this as a completed strength session? Cancel saves partial time and keeps this workout open.",
+    );
+  if (seconds || walking) {
+    if (seconds)
+      db.logs.push({
+        title: s.title + (partial ? " · Partial" : ""),
+        type: s.type,
+        date: s.date,
+        seconds,
+        workout: s.workout,
+        partial,
+        sets,
+      });
+    if (s.workout && !partial) {
+      let i = letters.indexOf(s.workout);
+      delete db["move" + i];
+      delete db["skip" + i];
+    }
     save();
   }
   page(
     "<h1>Time for you</h1><p>" +
-      (seconds
-        ? duration(seconds) + " of activity saved. Every bit counts."
+      (seconds + walking
+        ? duration(seconds + walking) + " of activity saved. Every bit counts."
         : "No active time recorded.") +
       "</p>" +
       btn("View My Week", "offset=0;go(2)", "primary"),
@@ -658,7 +750,8 @@ let metric = "energy",
   period = "Weekly";
 function progress() {
   page(
-    "<h1>Progress</h1><p>Track what feels useful. Every field is optional.</p>" +
+    historyPanel() +
+      "<h1>Progress</h1><p>Track what feels useful. Every field is optional.</p>" +
       btn("+ Add check-in", "checkIn()", "primary") +
       "<section class=card><h3>Trends</h3>" +
       select("View", "period", ["Weekly", "Monthly"], period) +
@@ -770,22 +863,17 @@ function storeCheck(e, i) {
 }
 function settings() {
   page(
-    '<h1>Settings</h1><form onsubmit="preferences(event)"><section class=card><h3>Weekly goals</h3><div class=pair>' +
-      input(
-        "Strength",
-        "strength",
-        db.strength,
-        "number",
-        "required min=1 max=99",
-      ) +
+    '<h1>Settings</h1><form onsubmit="preferences(event)">' +
+      planSettings() +
+      "<section class=card><h3>Optional walking goal</h3><div>" +
       input("Walks", "walk", db.walk, "number", "required min=1 max=99") +
       "</div>" +
       input(
         "Preferred minutes in Workouts",
         "minutes",
-        db.minutes,
+        db.minutes ? Math.min(30, db.minutes) : "",
         "number",
-        'min=1 max=180 placeholder="Use workout length"',
+        'min=1 max=30 placeholder="Use workout length"',
       ) +
       input("Available equipment", "equipment", db.equipment, "text") +
       "</section><section class=card><h3>Preferences</h3>" +
@@ -823,6 +911,8 @@ function settings() {
 function preferences(e) {
   e.preventDefault();
   let f = fields(e.target);
+  if (new Set([f.usual0, f.usual1, f.usual2]).size !== 3)
+    return alert("Choose different days for A, B and C.");
   db = { ...db, ...f, voice: !!f.voice, sound: !!f.sound };
   save();
   theme();
@@ -833,8 +923,12 @@ function preferences(e) {
 setInterval(() => {
   if (
     db.reminder &&
+    !late() &&
+    !session &&
     !document.hidden &&
     new Date().toTimeString().slice(0, 5) == db.reminder &&
+    !late() &&
+    !session &&
     db.prompted != day()
   ) {
     db.prompted = day();
@@ -911,6 +1005,10 @@ function valid(data) {
   const scalar = (v) => ["string", "number", "boolean"].includes(typeof v);
   return (
     data &&
+    (!data.planGoal ||
+      (Number.isInteger(+data.planGoal) &&
+        +data.planGoal >= 1 &&
+        +data.planGoal <= 7)) &&
     ["Light", "System", "Dark"].includes(data.mode) &&
     ["strength", "walk"].every(
       (k) => Number.isInteger(+data[k]) && data[k] >= 1 && data[k] <= 99,
@@ -925,7 +1023,16 @@ function valid(data) {
         types.includes(l.type) &&
         typeof l.title == "string" &&
         Number.isSafeInteger(l.seconds) &&
-        l.seconds > 0,
+        l.seconds > 0 &&
+        (!l.sets ||
+          (Array.isArray(l.sets) &&
+            l.sets.every(
+              (r) =>
+                Number.isInteger(r.id) &&
+                moves[r.id] &&
+                (!r.load || scalar(r.load)) &&
+                (!r.actual || scalar(r.actual)),
+            ))),
     ) &&
     Array.isArray(data.checks) &&
     data.checks.every(
@@ -969,4 +1076,611 @@ if ("serviceWorker" in navigator)
   navigator.serviceWorker
     .register("./sw.js")
     .catch(() => alert("Offline setup failed. Reconnect and refresh."));
+
+// One live slot per letter. Moving a slot changes its date, never the activity log.
+const letters = ["A", "B", "C"],
+  weekdays = [
+    "Monday",
+    "Tuesday",
+    "Wednesday",
+    "Thursday",
+    "Friday",
+    "Saturday",
+    "Sunday",
+  ];
+const names = ["Legs, Back & Core", "Upper Body & Glutes", "Total Body"];
+const routines = [
+  [
+    [0, "10–12"],
+    [1, "10–12"],
+    [10, "12–15"],
+    [11, "10–12"],
+    [12, "8 per side"],
+  ],
+  [
+    [13, "10–12"],
+    [3, "10–12"],
+    [14, "8–10"],
+    [15, "8 per leg"],
+    [16, "8 per side"],
+  ],
+  [
+    [17, "10–12"],
+    [18, "10 per side"],
+    [2, "8–12"],
+    [19, "10–12"],
+    [20, "15"],
+  ],
+];
+moves.push(
+  [
+    "Glute bridges",
+    "Lie on your back, knees bent and feet flat. Press through your feet, lifting hips in line with shoulders and knees. Lower slowly.",
+    "Keep ribs down. Start with a small lift.",
+  ],
+  [
+    "Biceps curls",
+    "Stand tall, palms forward. Bend elbows to bring weights up, then lower slowly.",
+    "Keep elbows near your ribs. Sit or use lighter weights if you start to swing.",
+  ],
+  [
+    "Dead bugs",
+    "Lie on your back with arms up and knees above hips. Extend opposite arm and leg, return and switch.",
+    "Keep your lower back steady. Try alternating heel taps with arms still.",
+  ],
+  [
+    "Dumbbell floor chest press",
+    "Lie on your back, feet planted. With elbows angled slightly in from your sides, press weights above chest. Lower until upper arms gently touch the floor.",
+    "Keep wrists above elbows. Rehearse empty-handed first.",
+  ],
+  [
+    "Lateral raises",
+    "With elbows soft, raise light weights out and slightly forward to shoulder height or lower. Lower slowly.",
+    "Relax your neck. Try without weights and shorten the range.",
+  ],
+  [
+    "Supported reverse lunges",
+    "Hold a fixed counter. Step back, bend both knees gently and push through the front foot to stand. Alternate legs.",
+    "Keep the front knee aligned with toes. Try a supported step back without bending deeply.",
+  ],
+  [
+    "Bird dogs",
+    "On hands and knees, reach opposite arm and leg away. Pause, return and switch.",
+    "Keep hips level. Slide one foot back with both hands down to begin.",
+  ],
+  [
+    "Goblet squats",
+    "Hold one dumbbell close to your chest with both hands. Sit back and down, then press through your feet to stand.",
+    "Keep heels down and knees over toes. Start with chair squats without weight.",
+  ],
+  [
+    "Single-arm dumbbell rows",
+    "Support one hand on a fixed counter, hinge with soft knees and draw the opposite elbow toward your hip. Lower slowly. Switch sides.",
+    "Keep shoulders level. Use a lighter weight or no weight.",
+  ],
+  [
+    "Weighted glute bridges",
+    "Lie on your back with feet planted. Hold a padded light dumbbell securely across your hip creases. Lift hips, pause and lower.",
+    "Avoid arching your back. Leave the weight off until comfortable.",
+  ],
+  [
+    "Standing calf raises",
+    "Hold a counter, rise onto the balls of both feet, pause and lower slowly.",
+    "Keep ankles upright. Use a smaller lift or try seated raises.",
+  ],
+);
+const weekday = () => (new Date().getDay() + 6) % 7;
+const goal = () => Number(db.planGoal || 3);
+const isStrength = (l) => l.type === "Strength" && !l.partial;
+const minutesWalk = (logs) =>
+  logs.filter((l) => l.type === "Walking").reduce((n, l) => n + l.seconds, 0);
+const cutoff = () => (/^\d\d:\d\d$/.test(db.cutoff) ? db.cutoff : "20:00");
+const late = (minutes = 0) => {
+  let t = new Date(),
+    [h, m] = cutoff().split(":");
+  return t.getHours() * 60 + t.getMinutes() + minutes >= +h * 60 + Number(m);
+};
+const fullDate = (d) =>
+  new Date(d + "T12:00").toLocaleDateString("en-US", {
+    weekday: "short",
+    month: "short",
+    day: "numeric",
+  });
+const defaultDays = [2, 4, 6];
+function preferred(i) {
+  let n = weekdays.indexOf(db["usual" + i]);
+  return n < 0 ? defaultDays[i] : n;
+}
+function slots() {
+  let start = -weekday(),
+    mon = day(start),
+    end = day(start + 6);
+  return letters.map((letter, i) => {
+    let moved = db["move" + i],
+      normal = day(start + preferred(i)),
+      last = day(start - 7);
+    let done = db.logs.find(
+      (l) =>
+        isStrength(l) && l.workout === letter && l.date >= mon && l.date <= end,
+    );
+    let skip = db["skip" + i] === mon;
+    let carried =
+      db.planSince <= last &&
+      db["skip" + i] !== last &&
+      !db.logs.some(
+        (l) =>
+          isStrength(l) &&
+          l.workout === letter &&
+          l.date >= last &&
+          l.date < mon,
+      );
+    let date =
+      done?.date ||
+      (typeof moved === "string" &&
+      /^\d{4}-\d\d-\d\d$/.test(moved) &&
+      moved >= mon
+        ? moved
+        : normal);
+    return { i, letter, date, done, skip, carried: carried && !skip && !done };
+  });
+}
+function conflict(i, n, all = slots()) {
+  const blocked = (d) =>
+    all.some((x) => x.i !== i && !x.skip && x.date === d) ||
+    db.logs.some((l) => isStrength(l) && l.date === d);
+  return blocked(day(n))
+    ? 2
+    : blocked(day(n - 1)) || blocked(day(n + 1))
+      ? 1
+      : 0;
+}
+function suggest(i, all = slots()) {
+  let first = late(15) || all[i].date === day() ? 1 : 0;
+  let options = Array.from({ length: 14 }, (_, j) => j + first).filter(
+    (n) => day(n) !== all[i].date,
+  );
+  let next = 7 - weekday();
+  function score(n) {
+    let recurring = all.some(
+      (x) =>
+        x.i !== i &&
+        x.date < day(next) &&
+        Math.abs(n - next - preferred(x.i)) <= 1,
+    );
+    return (
+      conflict(i, n, all) * 100 +
+      (recurring ? 50 : 0) +
+      n +
+      ([0, 1, 3].includes((weekday() + n) % 7) ? 2 : 0)
+    );
+  }
+  return options.sort((a, b) => score(a) - score(b))[0];
+}
+function changeSlot(i, d) {
+  let monday = day(-weekday());
+  if (d === "skip") {
+    db["skip" + i] = monday;
+    delete db["move" + i];
+  } else {
+    if (d) {
+      let n = (Date.parse(d) - Date.parse(day())) / 86400000;
+      if (!Number.isInteger(n) || n < 0 || n > 13)
+        return alert("Choose a date within the next two weeks.");
+      let c = conflict(i, n);
+      if (c === 2)
+        return alert(
+          "There is already strength work that day. Choose another date.",
+        );
+      if (
+        c &&
+        !confirm(
+          "This leaves consecutive strength days. A recovery day is preferable. Move anyway?",
+        )
+      )
+        return;
+    }
+    db["move" + i] = d;
+    delete db["skip" + i];
+  }
+  save();
+  go();
+}
+function manage(i) {
+  let x = slots()[i],
+    n = suggest(i);
+  page(
+    btn("← Back", "go()") +
+      "<h1>Workout " +
+      x.letter +
+      "</h1><p>" +
+      names[i] +
+      " · " +
+      (x.skip ? "Skipped" : fullDate(x.date)) +
+      "</p>" +
+      (x.done
+        ? "<p>Completed. Edit this entry in My Week.</p>"
+        : btn("Start today", "strengthSetup(" + i + ")", "primary") +
+          btn("Quick · 15 minutes", "strengthSetup(" + i + ",15)") +
+          "<section class=card><h3>Move this workout</h3><p>Leave a day between strength sessions when possible.</p>" +
+          btn(
+            "Suggested · " + fullDate(day(n)),
+            "changeSlot(" + i + ",day(" + n + "))",
+            "primary",
+          ) +
+          btn(
+            "Saturday makeup · " + short(day((5 - weekday() + 7) % 7)),
+            "changeSlot(" + i + ",day((5-weekday()+7)%7))",
+          ) +
+          input(
+            "Or choose a day",
+            "reschedule",
+            day(n),
+            "date",
+            "min=" + day() + " max=" + day(13),
+          ) +
+          btn(
+            "Move workout",
+            "changeSlot(" +
+              i +
+              ",document.querySelector(&quot;[name=reschedule]&quot;).value)",
+          ) +
+          "<p>Moving into next week replaces that week’s matching workout.</p></section>" +
+          btn(
+            x.skip ? "Undo skip" : "Skip this week",
+            x.skip
+              ? "changeSlot(" + i + ",'')"
+              : "changeSlot(" + i + ",'skip')",
+          ) +
+          "<p>Skipping leaves your progress intact.</p>"),
+  );
+}
+const lightDays = [
+  "Optional walking pad · 10–15 min",
+  "Rest or gentle stretching",
+  "Recovery",
+  "Optional walking pad · 10–15 min",
+  "Recovery",
+  "Walk, recover or make up a session",
+  "Recovery",
+];
+function calendar() {
+  let all = slots();
+  return (
+    '<h2>Weekly calendar</h2><div class="card calendar">' +
+    weekdays
+      .map((name, j) => {
+        let date = day(j - weekday()),
+          list = all.filter((x) => x.date === date);
+        let label =
+          list
+            .map(
+              (x) =>
+                x.letter +
+                " · " +
+                (x.done ? "Completed" : x.skip ? "Skipped" : names[x.i]),
+            )
+            .join(" / ") || lightDays[j];
+        return btn(
+          "<b>" +
+            name.slice(0, 3) +
+            " " +
+            Number(date.slice(-2)) +
+            "</b><span>" +
+            label +
+            "</span>" +
+            I("chevron-right"),
+          list.length === 1
+            ? "manage(" + list[0].i + ")"
+            : list.length
+              ? "organize()"
+              : j === 5
+                ? "organize()"
+                : [0, 3].includes(j)
+                  ? "setup(5,4)"
+                  : "setup(7,2)",
+          date === day() ? "current" : "",
+        );
+      })
+      .join("") +
+    "</div>" +
+    all
+      .filter(
+        (x) =>
+          !x.done &&
+          !x.skip &&
+          (x.date < day() || x.date > day(6 - weekday()) || x.carried),
+      )
+      .map((x) =>
+        item(
+          "Workout " + x.letter + (x.carried ? " · Carried forward" : ""),
+          x.date < day()
+            ? "Try " + fullDate(day(suggest(x.i))) + " or pick another day"
+            : fullDate(x.date),
+          "calendar-days",
+          "manage(" + x.i + ")",
+        ),
+      )
+      .join("")
+  );
+}
+function organize() {
+  page(
+    btn("← Back", "go()") +
+      "<h1>Reschedule</h1><p>Choose a workout to move, shorten or skip. Saturday is open for makeup sessions.</p><div class=grid>" +
+      slots()
+        .map((x) =>
+          item(
+            "Workout " + x.letter,
+            x.done ? "Completed" : x.skip ? "Skipped" : fullDate(x.date),
+            "calendar-days",
+            "manage(" + x.i + ")",
+          ),
+        )
+        .join("") +
+      "</div><p>Change recurring days in Settings.</p>",
+  );
+}
+function recommendation() {
+  let j = weekday(),
+    all = slots(),
+    pending = all
+      .filter((x) => !x.skip && !x.done)
+      .sort((a, b) => a.date.localeCompare(b.date));
+  let due = pending.find((x) => x.date === day()),
+    next = due || pending[0],
+    i = next?.i ?? 0;
+  let logs = summary().logs,
+    done = logs.filter(isStrength).length;
+  let recovery =
+    late(15) ||
+    (done >= goal() && !!due) ||
+    db.logs.some(
+      (l) => isStrength(l) && (l.date === day() || (due && l.date === day(-1))),
+    );
+  let title = recovery
+    ? "Room to rest"
+    : due
+      ? "Workout " + due.letter + " · " + names[i]
+      : lightDays[j];
+  let start = recovery
+    ? "setup(-1,6)"
+    : due
+      ? "strengthSetup(" + i + ")"
+      : [0, 3].includes(j)
+        ? "setup(5,4)"
+        : j === 5
+          ? "setup(6,1)"
+          : "setup(7,2)";
+  return (
+    '<section class="card focus"><small>Today’s recommendation</small><h2>' +
+    title +
+    "</h2><p>" +
+    (late(15)
+      ? "Your evening cutoff is " + cutoff() + ". Protect your sleep."
+      : recovery
+        ? "You’ve put in the work. Recovery counts too."
+        : [0, 1, 3].includes(j)
+          ? "Volleyball day. Keep movement optional."
+          : j === 4
+            ? "Basketball tonight? Make it quick or move it."
+            : "Choose what fits around family time.") +
+    "</p>" +
+    btn(recovery ? "Take a rest day" : "Start Workout", start, "primary") +
+    btn(
+      "Quick 15-Minute Workout · " + letters[i],
+      "strengthSetup(" + i + ",15)",
+      "wide",
+    ) +
+    btn("Reschedule Workout", "organize()", "link") +
+    "</section>"
+  );
+}
+function historyPanel() {
+  let records = db.logs
+    .slice()
+    .reverse()
+    .sort((a, b) => b.date.localeCompare(a.date));
+  let weights = {};
+  for (let l of records)
+    for (let r of l.sets || [])
+      if (r.load || r.actual) {
+        let key = moves[r.id][0];
+        (weights[key] ??= []).push(
+          short(l.date) +
+            " · Round " +
+            Number(r.round) +
+            " · " +
+            (r.actual ? esc(r.actual) + " reps " : "") +
+            esc(r.load),
+        );
+      }
+  return (
+    "<details class=card><summary>Workout history & weights</summary>" +
+    records
+      .slice(0, 5)
+      .map(
+        (l) =>
+          "<p>" +
+          short(l.date) +
+          " · " +
+          esc(l.title) +
+          " · " +
+          duration(l.seconds) +
+          "</p>",
+      )
+      .join("") +
+    "<h3>Weight progression</h3>" +
+    (Object.entries(weights)
+      .map(
+        ([k, v]) =>
+          "<details><summary>" +
+          k +
+          "</summary>" +
+          v.map((t) => "<p>" + t + "</p>").join("") +
+          "</details>",
+      )
+      .join("") ||
+      "<p>Log reps or weights during a strength workout to see your sets here.</p>") +
+    btn("All activities", "offset=0;go(2)") +
+    "</details>"
+  );
+}
+function strengthSetup(i, m = 20) {
+  let letter = letters[i];
+  page(
+    btn("← Back", "go()") +
+      "<h1>Workout " +
+      letter +
+      "</h1><h3>" +
+      names[i] +
+      "</h3><p>Use hand weights at moderate effort. Finish each set with a few reps in reserve. Add a rep or a little weight only when the movement feels steady.</p>" +
+      (conflict(i, 0)
+        ? "<p><b>Consider a recovery day between strength sessions.</b></p>"
+        : "") +
+      '<form onsubmit="startPlan(event,' +
+      i +
+      ')">' +
+      select(
+        "Choose your pace",
+        "pace",
+        [
+          "Quick · 15 min",
+          "Standard · 20 min",
+          "Standard · 25 min",
+          "Extended · 30 min",
+        ],
+        ["Quick · 15 min", "Standard · 20 min"][m === 15 ? 0 : 1],
+      ) +
+      "<p>Quick includes one round. Standard and Extended offer two. Finish after one if needed. Warmup and cooldown included.</p><div id=extra hidden>" +
+      input(
+        "Include a 5-minute walk within 30 minutes",
+        "walk",
+        "yes",
+        "checkbox",
+      ) +
+      "</div><p id=night></p><button class=primary>Start Workout</button></form>" +
+      btn("Reschedule Workout", "manage(" + i + ")") +
+      "<h2>Movement guide</h2>" +
+      routines[i]
+        .map(
+          ([id, reps]) =>
+            "<details class=card><summary>" +
+            moves[id][0] +
+            " · " +
+            reps +
+            "</summary>" +
+            guide(id) +
+            "</details>",
+        )
+        .join(""),
+  );
+  let pace = $("[name=pace]");
+  pace.onchange = () => {
+    let minutes = parseInt(pace.value.split("·")[1]);
+    $("#extra").hidden = minutes !== 30;
+    $("#night").textContent = late(minutes)
+      ? "This reaches your " +
+        cutoff() +
+        " cutoff. You can rest or move it instead."
+      : "";
+  };
+  pace.onchange();
+}
+function startPlan(e, i) {
+  e.preventDefault();
+  let f = fields(e.target),
+    minutes = parseInt(f.pace.split("·")[1]),
+    rounds = minutes === 15 ? 1 : 2,
+    walk = minutes === 30 && f.walk ? 300 : 0;
+  let rest = minutes === 30 ? 50 : minutes === 25 ? 40 : 30,
+    count = 5 * rounds;
+  let time = (minutes * 60 - 240 - walk - rest * (count - 1)) / count;
+  let steps = [{ title: "Warm up · Easy march", id: 5, time: 120 }];
+  for (let round = 1; round <= rounds; round++)
+    for (let [id, target] of routines[i]) {
+      if (steps.length > 1)
+        steps.push({
+          title:
+            round === 2 && steps.length === 10
+              ? "Rest · Round two is optional"
+              : "Rest",
+          time: rest,
+          id: -1,
+        });
+      steps.push({ id, time, title: moves[id][0], round, target });
+    }
+  if (walk)
+    steps.push({ title: "Optional easy walk", id: 7, time: walk, walk: true });
+  steps.push({ title: "Cool down · Calf stretch", id: 9, time: 120 });
+  launch(
+    steps,
+    "Workout " + letters[i] + " · " + names[i],
+    "Strength",
+    null,
+    letters[i],
+  );
+}
+function trackSet(s) {
+  let step = s.steps[s.index];
+  if (!step.target) return "";
+  let last =
+    s.steps
+      .slice(0, s.index)
+      .reverse()
+      .find((t) => t.id === step.id && t.load) ||
+    db.logs
+      .slice()
+      .reverse()
+      .flatMap((l) => l.sets || [])
+      .find((t) => t.id === step.id && t.load);
+  return (
+    "<b>Round " +
+    step.round +
+    " · " +
+    step.target +
+    " reps</b><p>Pause to log. Enter reps per side for alternating moves. " +
+    (last ? "Last weight: " + esc(last.load) : "") +
+    "</p><div class=pair>" +
+    input(
+      "Reps done",
+      "actual",
+      step.actual,
+      "number",
+      'min=0 max=999 oninput="session.steps[session.index].actual=this.value"',
+    ) +
+    input(
+      "Weight & unit",
+      "load",
+      step.load,
+      "text",
+      'maxlength=30 placeholder="e.g. 5 lb" oninput="session.steps[session.index].load=this.value"',
+    ) +
+    "</div>"
+  );
+}
+function planSettings() {
+  return (
+    "<section class=card><h3>Flexible strength plan</h3>" +
+    input(
+      "Weekly strength sessions",
+      "planGoal",
+      goal(),
+      "number",
+      "required min=1 max=7",
+    ) +
+    input("Evening cutoff", "cutoff", cutoff(), "time", "required") +
+    letters
+      .map((a, i) =>
+        select("Workout " + a, "usual" + i, weekdays, weekdays[preferred(i)]),
+      )
+      .join("") +
+    "<p>One-time moves take priority. Leave a recovery day between sessions when possible.</p></section>"
+  );
+}
+if (!db.planSince) {
+  if (!db.planGoal && +db.strength !== 2 && +db.strength <= 7)
+    db.planGoal = +db.strength;
+  db.planSince = day(-weekday());
+  save();
+}
 go();
